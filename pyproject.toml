@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pulse-monitor"
 version = "0.1.0"
-description = "Small, self-hosted monitoring for a handful of Linux servers: a zero-dependency agent, SQLite history, alert rules with flap protection, and a fast dashboard."
+description = "Lightweight self-hosted monitoring for Linux servers."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Tarm" }]

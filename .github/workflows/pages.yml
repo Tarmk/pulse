@@ -1,7 +1,6 @@
-name: Live demo
+name: Demo
 
-# Rebuilds the static demo (a simulated week replayed through the real alert engine) and publishes it
-# to GitHub Pages. Runs on every push to main and once a day so the data never looks stale.
+# Builds the static demo and deploys it to GitHub Pages (on push and daily).
 on:
   push:
     branches: [main]

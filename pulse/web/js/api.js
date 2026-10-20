@@ -1,5 +1,5 @@
-// Talks to the Pulse API, or (on the static demo) to JSON snapshots exported by `pulse demo --export`.
-// Snapshots are time-shifted on load so a demo built days ago still reads "3 min ago", not "4 days ago".
+// API client. In static demo mode it reads JSON snapshots from demo-data/ and shifts their
+// timestamps so relative times stay current.
 
 const MODE = document.querySelector('meta[name="pulse-mode"]')?.content || 'live';
 export const isStatic = MODE === 'static';

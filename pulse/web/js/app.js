@@ -10,7 +10,6 @@ const REPO = 'https://github.com/Tarmk/pulse';
 
 const state = { route: null, timer: null, loadedAt: null, range: '24h', filter: 'all', session: null };
 
-// ------------------------------------------------------------------------------------------ theme
 const THEMES = ['auto', 'dark', 'light'];
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -30,19 +29,17 @@ document.getElementById('theme-btn').addEventListener('click', () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
   store.set('pulse-theme', theme);
   applyTheme(theme);
-  render(true);   // charts read colours at draw time
+  render(true); // redraw charts with the new colours
 });
 
-// ------------------------------------------------------------------------------------------ freshness
 function tickFreshness() {
   if (!state.loadedAt) { fresh.innerHTML = ''; return; }
   const age = Date.now() / 1000 - state.loadedAt;
   fresh.classList.toggle('stale', age > 90 && !isStatic);
-  fresh.innerHTML = `<span class="live-dot"></span><span class="text">${isStatic ? 'Demo snapshot' : `Updated ${ago(state.loadedAt)}`}</span>`;
+  fresh.innerHTML = `<span class="live-dot"></span><span class="text">${isStatic ? 'Demo data' : `Updated ${ago(state.loadedAt)}`}</span>`;
 }
 setInterval(tickFreshness, 1000);
 
-// ------------------------------------------------------------------------------------------ routing
 function parse() {
   const h = decodeURIComponent(location.hash.replace(/^#/, '')) || '/';
   const m = h.match(/^\/host\/(.+)$/);
@@ -86,7 +83,7 @@ async function render(keepOpen = false) {
   } catch (e) {
     if (e instanceof AuthError) return showLogin();
     renderError(main, route.name === 'host' && /404|no such/.test(e.message)
-      ? `There is no server called “${route.host}”.` : `Couldn't load: ${e.message}`);
+      ? `Host “${route.host}” not found.` : `Couldn't load: ${e.message}`);
   }
   schedule();
 }
@@ -100,7 +97,6 @@ function schedule() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isStatic) render(true); });
 window.addEventListener('hashchange', () => render());
 
-// ------------------------------------------------------------------------------------------ session
 async function showLogin() {
   clearTimeout(state.timer);
   renderLogin(main, state.session || {}, {
@@ -130,7 +126,7 @@ async function boot() {
   document.getElementById('brand-name').textContent = state.session.title || 'Pulse';
   if (isStatic) {
     const b = document.getElementById('banner');
-    b.innerHTML = `Live demo · six simulated servers and a week of generated incidents · <a href="${REPO}">Source on GitHub</a>`;
+    b.innerHTML = `Demo with simulated data. <a href="${REPO}">View on GitHub</a>`;
     b.hidden = false;
   }
   if (!state.session.authenticated) return showLogin();

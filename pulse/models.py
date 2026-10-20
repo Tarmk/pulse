@@ -1,4 +1,4 @@
-"""Ingest payload schema (what an agent sends). Validation happens here, before anything touches the DB."""
+"""Schema for agent payloads."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class Disk(_M):
 
     @property
     def pct(self) -> float:
-        # Same formula as `df`: used / (used + available to non-root).
+        # Same as df: used / (used + available)
         denom = self.used + self.free
         return round(100.0 * self.used / denom, 1) if denom else 0.0
 
@@ -92,7 +92,7 @@ class Sample(_M):
 
     @property
     def disk_pct(self) -> float:
-        """The fullest watched mount: that's the one that will cause the outage."""
+        """Usage of the fullest mount."""
         return max((d.pct for d in self.disks), default=0.0)
 
 

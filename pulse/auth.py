@@ -1,6 +1,4 @@
-"""Dashboard login: one password (PBKDF2-SHA256), stateless signed session cookies, and a small
-per-IP lockout so the login form can't be brute-forced. Agents never use this; they use per-host tokens.
-"""
+"""Dashboard authentication: PBKDF2 password hashing, signed session cookies, login throttling."""
 
 from __future__ import annotations
 
@@ -50,7 +48,7 @@ def check(secret: str, token: str | None, now: float | None = None) -> bool:
 
 
 class Throttle:
-    """After 5 failures from one address, each further attempt doubles the wait (up to 15 minutes)."""
+    """Exponential backoff per IP after 5 failed logins, capped at 15 minutes."""
 
     def __init__(self, free: int = 5, cap_s: int = 900):
         self.free, self.cap_s = free, cap_s
@@ -69,7 +67,7 @@ class Throttle:
         with self.lock:
             n, _ = self.fails.get(ip, (0, 0.0))
             self.fails[ip] = (n + 1, now or time.time())
-            if len(self.fails) > 10_000:  # don't let a scan grow this forever
+            if len(self.fails) > 10_000:  # bound memory
                 self.fails.clear()
 
     def ok(self, ip: str) -> None:

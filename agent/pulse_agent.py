@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Pulse agent: collects a few health numbers from a Linux server and pushes them to a Pulse server.
+"""Pulse agent.
 
-Single file, standard library only, so it can be copied onto any box with Python 3.11+ and run.
+Collects system metrics on a Linux host and sends them to a Pulse server. Standard library only
+(Python 3.11+), so it can be deployed as a single file.
 
-Every `interval` seconds it reads /proc (CPU, load, memory, network), statvfs (disks), systemd (unit
-states), and optionally checks TLS certificates and TCP latency to a few targets. Samples go into a
-small in-memory queue and are POSTed in batches. If the server is unreachable the queue keeps up to
-`buffer` samples (default: one hour at 15 s), so a network blip or a server restart loses no history.
+Samples are queued in memory and sent in batches. While the server is unreachable, up to `buffer`
+samples are kept (one hour at the default 15 s interval).
 
+Usage:
     pulse-agent --config /etc/pulse/agent.toml
-    pulse-agent --config agent.toml --once        # print one sample as JSON and exit
+    pulse-agent --config agent.toml --once    # print one sample and exit
 """
 
 from __future__ import annotations
@@ -34,12 +34,10 @@ from dataclasses import dataclass, field
 __version__ = "0.1.0"
 PAYLOAD_VERSION = 1
 
-# Interfaces that only carry traffic between local containers/bridges. Counting them would double
-# count every byte that also crosses the real NIC.
+# Virtual interfaces are skipped to avoid counting container traffic twice.
 VIRTUAL_IFACE_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "tun", "wg")
 
 
-# --------------------------------------------------------------------------------------------- config
 @dataclass
 class Config:
     server: str = "http://127.0.0.1:8080"
@@ -64,14 +62,13 @@ class Config:
         if data.get("token_file"):
             with open(data["token_file"]) as f:
                 cfg.token = f.read().strip()
-        # Environment wins, so a token never has to sit in the config file.
+        # Environment variables take precedence over the file.
         cfg.server = os.environ.get("PULSE_SERVER", cfg.server).rstrip("/")
         cfg.token = os.environ.get("PULSE_TOKEN", cfg.token)
         cfg.interval = max(5, int(cfg.interval))
         return cfg
 
 
-# --------------------------------------------------------------------------------------------- readers
 def read_cpu_times(path: str = "/proc/stat") -> tuple[int, int]:
     """Return (idle, total) jiffies from the aggregate `cpu` line."""
     with open(path) as f:
@@ -79,7 +76,7 @@ def read_cpu_times(path: str = "/proc/stat") -> tuple[int, int]:
             if line.startswith("cpu "):
                 vals = [int(x) for x in line.split()[1:]]
                 # user nice system idle iowait irq softirq steal [guest guest_nice]
-                # guest time is already included in user/nice, so only the first 8 count.
+                # guest is already counted in user/nice.
                 vals = vals[:8]
                 idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
                 return idle, sum(vals)
@@ -108,8 +105,7 @@ def read_meminfo(path: str = "/proc/meminfo") -> dict[str, int]:
             if parts:
                 kb[key] = int(parts[0]) * 1024
     total = kb.get("MemTotal", 0)
-    # MemAvailable is the kernel's own estimate of what can be used without swapping. Using MemFree
-    # instead would report page cache as "used" and make every healthy box look full.
+    # Use MemAvailable rather than MemFree so page cache isn't counted as used.
     avail = kb.get("MemAvailable", kb.get("MemFree", 0))
     return {
         "total": total,
@@ -157,7 +153,7 @@ def disk_usage(mounts: list[str]) -> list[dict]:
         except OSError:
             continue
         total = st.f_blocks * st.f_frsize
-        # f_bavail, not f_bfree: blocks reserved for root are not available to services.
+        # f_bavail excludes blocks reserved for root.
         free = st.f_bavail * st.f_frsize
         used = total - st.f_bfree * st.f_frsize
         out.append({"mount": m, "total": total, "used": used, "free": free})
@@ -199,7 +195,7 @@ def cert_expiry(target: str, timeout: float = 8.0) -> dict:
 
 
 def tcp_probe(target: str, timeout: float = 3.0) -> dict:
-    """Time a TCP handshake. Works without root, unlike ICMP ping, and tests the port that matters."""
+    """Measure TCP connect time (no root needed, unlike ICMP)."""
     host, port = split_target(target, 443)
     t0 = time.perf_counter()
     try:
@@ -210,7 +206,6 @@ def tcp_probe(target: str, timeout: float = 3.0) -> dict:
         return {"target": target, "ok": False, "rtt_ms": None, "error": type(e).__name__}
 
 
-# --------------------------------------------------------------------------------------------- collector
 class Collector:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -265,9 +260,8 @@ class Collector:
         }
 
 
-# --------------------------------------------------------------------------------------------- shipping
 class Shipper:
-    """Queue samples and POST them in batches, keeping them while the server is unreachable."""
+    """Buffers samples and sends them in batches, retrying with backoff."""
 
     def __init__(self, cfg: Config, opener=urllib.request.urlopen):
         self.cfg = cfg
@@ -300,7 +294,7 @@ class Shipper:
                 resp.read()
         except urllib.error.HTTPError as e:
             if e.code in (400, 401, 403, 413, 422):
-                # The server will never accept these; drop them instead of retrying forever.
+                # Not retryable.
                 log(f"server rejected batch ({e.code}); dropping {len(batch)} samples")
                 for _ in batch:
                     self.queue.popleft()
@@ -318,7 +312,7 @@ class Shipper:
 
     def _backoff(self, now: float, why: str) -> bool:
         self.failures += 1
-        # 5 s, 10 s, 20 s ... capped at 5 min, with jitter so a fleet doesn't retry in lockstep.
+        # 5 s, 10 s, 20 s, ... up to 5 min, with jitter.
         delay = min(300, 5 * 2 ** (self.failures - 1)) * random.uniform(0.8, 1.2)
         self.next_try = now + delay
         log(f"push failed ({why}); {len(self.queue)} queued, retry in {delay:.0f}s")
@@ -329,7 +323,6 @@ def log(msg: str) -> None:
     print(f"pulse-agent: {msg}", file=sys.stderr, flush=True)
 
 
-# --------------------------------------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Pulse monitoring agent")
     p.add_argument("--config", "-c", default=os.environ.get("PULSE_AGENT_CONFIG"))
@@ -365,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         next_at += cfg.interval
         try:
             shipper.add(collector.sample())
-        except Exception as e:  # one bad read must not kill the agent
+        except Exception as e:
             log(f"collect failed: {e}")
         shipper.flush()
     log("stopping")

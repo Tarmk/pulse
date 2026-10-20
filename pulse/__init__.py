@@ -1,3 +1,3 @@
-"""Pulse: small, self-hosted monitoring for a handful of Linux servers."""
+"""Pulse: lightweight self-hosted server monitoring."""
 
 __version__ = "0.1.0"

@@ -1,4 +1,4 @@
-// Page renderers. Each takes the API document(s) and fills <main>. Charts mount after the HTML is in.
+// Page renderers.
 import { chartTable, hideTip, hydrate, lineChart, meter, showTip, slot, sparkline } from './charts.js';
 import { ago, bits, bytes, clock, codeify, dayName, dur, esc, ms, nowS, pct, stamp } from './fmt.js';
 import { icon, SEV, STATUS } from './icons.js';
@@ -14,7 +14,6 @@ const shortOs = (os) => (os || '').replace(' GNU/Linux', '').replace(/\s*\(.*\)\
 export const sevLabel = (sev) => `<span class="sev ${sev}">${SEV[sev].icon}${SEV[sev].label}</span>`;
 export const statusPill = (st) => `<span class="pill st-${st}">${STATUS[st].icon}${STATUS[st].label}</span>`;
 
-// ------------------------------------------------------------------------------------------ alerts
 function alertList(alerts, { showHost = true, open = new Set() } = {}) {
   return `<ul class="alerts">${alerts.map((a) => `
     <li class="alert"><details data-key="${esc(a.key)}" ${open.has(a.key) ? 'open' : ''}>
@@ -22,20 +21,19 @@ function alertList(alerts, { showHost = true, open = new Set() } = {}) {
         ${sevLabel(a.severity)}
         <span class="alert-title">${esc(a.title)}</span>
         <span class="alert-meta">
-          ${a.recovering ? '<span class="tag">clearing</span>' : ''}
+          ${a.recovering ? '<span class="tag">resolving</span>' : ''}
           ${a.notified_ts ? `<span class="row" title="Notification sent ${esc(stamp(a.notified_ts))}">${icon.bell}</span>` : ''}
           <span>for ${dur(nowS() - a.since_ts)}</span>${icon.chevron.replace('<svg', '<svg class="chev"')}
         </span>
       </summary>
       <div class="alert-body">
-        <div>${codeify(a.detail)}${showHost ? ` <a href="${hostLink(a.host)}">Open ${esc(a.host)} →</a>` : ''}</div>
+        <div>${codeify(a.detail)}${showHost ? ` <a href="${hostLink(a.host)}">View ${esc(a.host)}</a>` : ''}</div>
         ${a.fix?.length ? `<ol>${a.fix.map((f) => `<li>${codeify(f)}</li>`).join('')}</ol>` : ''}
-        <div class="small muted alert-since">Since ${esc(stamp(a.since_ts))}${a.notified_ts ? ` · notified ${esc(clock(a.notified_ts))}` : ''}</div>
+        <div class="small muted alert-since">Started ${esc(stamp(a.since_ts))}${a.notified_ts ? ` · notified at ${esc(clock(a.notified_ts))}` : ''}</div>
       </div>
     </details></li>`).join('')}</ul>`;
 }
 
-// ------------------------------------------------------------------------------------------ events
 function eventIcon(e) {
   if (e.kind === 'alert') return (SEV[e.severity] || SEV.warn).icon;
   if (e.kind === 'resolved') return icon.resolved;
@@ -65,10 +63,9 @@ function eventsByDay(events, showHost = true) {
     }
     html += eventRow(e, showHost);
   }
-  return html ? `${html}</ul>` : '<div class="empty">Nothing has happened yet.</div>';
+  return html ? `${html}</ul>` : '<div class="empty">No events.</div>';
 }
 
-// ------------------------------------------------------------------------------------------ charts
 function chartCard(id, title, sub = '') {
   return `<section class="card" aria-labelledby="${id}-t">
     <div class="card-head"><div><h2 id="${id}-t">${esc(title)}</h2>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>
@@ -94,7 +91,6 @@ function mountChart(root, id, spec) {
   });
 }
 
-// ------------------------------------------------------------------------------------------ overview
 function hostCard(h, th) {
   const off = !h.online;
   const net = off
@@ -123,7 +119,7 @@ function hostCard(h, th) {
   </a>`;
 }
 
-// Seven days of incidents, one track per server. Each bar is one alert occurrence from raise to resolve.
+// Incident timeline: one row per host, one bar per alert.
 const RANK = { info: 0, warn: 1, serious: 2, crit: 3 };
 function timelineCard(tl) {
   const span = tl.end_ts - tl.start_ts;
@@ -150,13 +146,13 @@ function timelineCard(tl) {
   const median = closed.length ? closed[Math.floor((closed.length - 1) / 2)] : null;
   const fleetUp = tl.hosts.length ? tl.hosts.reduce((a, r) => a + r.uptime, 0) / tl.hosts.length : 100;
   const stats = [
-    ['Alerts raised', String(total)],
-    ['Still open', String(all.length - closed.length)],
-    ['Median time to recover', median == null ? '–' : dur(median)],
-    ['Fleet availability', `${fleetUp >= 99.995 ? '100' : fleetUp.toFixed(2)}%`],
+    ['Alerts', String(total)],
+    ['Open', String(all.length - closed.length)],
+    ['Median time to resolve', median == null ? '–' : dur(median)],
+    ['Availability', `${fleetUp >= 99.995 ? '100' : fleetUp.toFixed(2)}%`],
   ];
   return `<section class="card" aria-labelledby="tl-t">
-    <div class="card-head"><div><h2 id="tl-t">Incidents, last 7 days</h2><div class="sub">${total} alerts across ${tl.hosts.length} servers · hover a bar for details</div></div>
+    <div class="card-head"><div><h2 id="tl-t">Incidents</h2><div class="sub">Last 7 days</div></div>
       <div class="legend tl-legend">${['crit', 'serious', 'warn'].map((k) => `<span class="sev ${k}">${SEV[k].icon}${SEV[k].label}</span>`).join('')}</div></div>
     <div class="tl">${rows}
       <div class="tl-row tl-axis-row"><span></span><div class="tl-axis">${ticks.map((t) => `<span data-l="${pos(t).toFixed(2)}">${new Date(t * 1000).toLocaleDateString(undefined, { weekday: 'short' })}</span>`).join('')}</div><span></span></div>
@@ -194,8 +190,8 @@ export function renderOverview(main, d, { openAlerts } = {}) {
   const verdictCls = n === 0 ? 'ok' : hasCrit ? 'crit' : 'bad';
   const verdictIcon = n === 0 ? icon.ok : hasCrit ? icon.crit : icon.serious;
   const title = n === 0
-    ? `All ${f.hosts} servers are healthy`
-    : `${n} ${n === 1 ? 'thing needs' : 'things need'} attention`;
+    ? 'All systems operational'
+    : `${n} active ${n === 1 ? 'alert' : 'alerts'}`;
   const sevCounts = ['crit', 'serious', 'warn', 'info']
     .filter((s) => f.alerts[s]).map((s) => `${f.alerts[s]} ${SEV[s].label.toLowerCase()}`).join(' · ');
   const avg = fleetAverage(d.fleet_series);
@@ -205,45 +201,44 @@ export function renderOverview(main, d, { openAlerts } = {}) {
       <div class="verdict-icon">${verdictIcon}</div>
       <div class="verdict-body">
         <div class="verdict-title">${esc(title)}</div>
-        <div class="verdict-sub">${f.online} of ${f.hosts} servers reporting${offline.length ? ` · ${offline.map((h) => esc(h.name)).join(', ')} offline` : ''} · rules checked ${esc(ago(d.generated_ts))}</div>
+        <div class="verdict-sub">${f.online} of ${f.hosts} hosts reporting${offline.length ? ` · ${offline.map((h) => esc(h.name)).join(', ')} offline` : ''} · updated ${esc(ago(d.generated_ts))}</div>
         ${n ? alertList(d.alerts, { open: openAlerts }) : ''}
       </div>
     </section>
 
     <div class="grid-4">
-      <section class="card tile"><div class="tile-label">Servers reporting</div>
+      <section class="card tile"><div class="tile-label">Hosts online</div>
         <div class="tile-value">${f.online}<small>/ ${f.hosts}</small></div>
         <div class="host-dots" aria-hidden="true">${d.hosts.map((h) => `<a class="hd st-${h.status}" href="${hostLink(h.name)}" title="${esc(`${h.name}: ${STATUS[h.status].label}`)}" tabindex="-1"></a>`).join('')}</div>
-        <div class="tile-foot">${offline.length ? `${offline.length} offline` : 'All agents checking in'}</div></section>
+        <div class="tile-foot">${offline.length ? `${offline.length} offline` : 'All hosts reporting'}</div></section>
       <section class="card tile"><div class="tile-label">Active alerts</div>
         <div class="tile-value">${n}</div>
         <div class="sev-bar" aria-hidden="true">${n ? ['crit', 'serious', 'warn', 'info'].filter((k) => f.alerts[k])
     .map((k) => `<span class="${k}" data-w="${((100 * f.alerts[k]) / n).toFixed(1)}"></span>`).join('') : '<span class="none" data-w="100"></span>'}</div>
-        <div class="tile-foot">${sevCounts || 'Nothing open'}</div></section>
+        <div class="tile-foot">${sevCounts || 'None'}</div></section>
       <section class="card tile"><div class="tile-label">Average CPU</div>
         <div class="tile-value">${pct(f.cpu_avg)}</div>
         ${sparkline(avg, { k: 1, max: 100, height: 28, label: 'Average CPU over 24 hours' })}
-        <div class="tile-foot">across ${f.online} servers, last 24 h</div></section>
-      <section class="card tile"><div class="tile-label">Network right now</div>
+        <div class="tile-foot">Last 24 h</div></section>
+      <section class="card tile"><div class="tile-label">Network</div>
         <div class="tile-value">${bits(f.rx_bps + f.tx_bps)}</div>
         ${sparkline(d.fleet_series.net, { k: 1, height: 28, label: 'Total network over 24 hours' })}
         <div class="tile-foot"><span>↓ ${bits(f.rx_bps)}</span><span>↑ ${bits(f.tx_bps)}</span></div></section>
     </div>
 
-    <div class="section-head"><h2>Servers</h2><span class="hint">${d.hosts.length} monitored</span></div>
-    <div class="grid-3">${d.hosts.map((h) => hostCard(h, d.thresholds)).join('') || '<div class="empty">No servers yet. Add one with <code>pulse host add NAME</code>.</div>'}</div>
+    <div class="section-head"><h2>Hosts</h2><span class="hint">${d.hosts.length}</span></div>
+    <div class="grid-3">${d.hosts.map((h) => hostCard(h, d.thresholds)).join('') || '<div class="empty">No hosts yet. Add one with <code>pulse host add NAME</code>.</div>'}</div>
 
     <div class="split">
       ${timelineCard(d.timeline)}
-      <section class="card"><div class="card-head"><h2>Recent events</h2><a class="small muted" href="#/events">All events →</a></div>
-        <ul class="events">${d.events.slice(0, 8).map((e) => eventRow(e)).join('') || '<li class="empty">Quiet so far.</li>'}</ul></section>
+      <section class="card"><div class="card-head"><h2>Recent events</h2><a class="small muted" href="#/events">View all</a></div>
+        <ul class="events">${d.events.slice(0, 8).map((e) => eventRow(e)).join('') || '<li class="empty">No events yet.</li>'}</ul></section>
     </div>
   </div>`;
   hydrate(main);
   bindTips(main);
 }
 
-// ------------------------------------------------------------------------------------------ host page
 export function renderHost(main, d, ser, range, { onRange, openAlerts } = {}) {
   teardown();
   const h = d.host;
@@ -251,8 +246,8 @@ export function renderHost(main, d, ser, range, { onRange, openAlerts } = {}) {
   const facts = [
     ['OS', sys.os], ['Kernel', sys.kernel], ['CPU', sys.cpus && `${sys.cpus} cores`],
     ['Memory', d.mem?.total && bytes(d.mem.total)],
-    ['Up', sys.boot_ts && h.online && dur(nowS() - sys.boot_ts)],
-    ['Last report', ago(h.last_seen_ts)], ['Agent', d.agent && `v${d.agent} every ${d.interval} s`],
+    ['Uptime', sys.boot_ts && h.online && dur(nowS() - sys.boot_ts)],
+    ['Last report', ago(h.last_seen_ts)], ['Agent', d.agent && `${d.agent}, ${d.interval} s interval`],
   ].filter(([, v]) => v);
   const th = d.thresholds;
   const unitRows = d.units.map((u) => `<span class="k mono">${esc(u.name)}</span>${
@@ -265,26 +260,26 @@ export function renderHost(main, d, ser, range, { onRange, openAlerts } = {}) {
   const probeRows = d.probes.map((p) => `<span class="k mono">${esc(p.target)}</span><span class="ink2">${p.ok ? ms(p.rtt_ms) : '<span class="sev crit">failed</span>'} <span class="muted small">usually ${ms(p.median_24h)}</span></span>`).join('');
 
   main.innerHTML = `<div class="stack">
-    <a class="back" href="#/">${icon.back.replace('<svg', '<svg width="14" height="14"')} All servers</a>
+    <a class="back" href="#/">${icon.back.replace('<svg', '<svg width="14" height="14"')} All hosts</a>
     <div class="host-hero">
       <div><h1>${esc(h.name)} ${statusPill(h.status)}</h1>
         <div class="facts">${facts.map(([k, v]) => `<span><b>${k}</b>${esc(v)}</span>`).join('')}</div></div>
       <div class="seg" role="group" aria-label="Time range">${['1h', '24h', '7d'].map((r) => `<button type="button" data-range="${r}" aria-pressed="${r === range}">${r}</button>`).join('')}</div>
     </div>
-    ${d.alerts.length ? `<section class="card"><div class="card-head"><h2>Open alerts</h2></div>${alertList(d.alerts, { showHost: false, open: openAlerts })}</section>` : ''}
+    ${d.alerts.length ? `<section class="card"><div class="card-head"><h2>Active alerts</h2></div>${alertList(d.alerts, { showHost: false, open: openAlerts })}</section>` : ''}
     <div class="grid-2">
-      ${chartCard('c-cpu', 'CPU', `% busy · alert at ${th.cpu[1]}%`)}
-      ${chartCard('c-mem', 'Memory', `% in use · alert at ${th.mem[1]}%`)}
-      ${chartCard('c-net', 'Network', 'bits per second')}
-      ${chartCard('c-disk', 'Disk', 'fullest mount, % used')}
-      ${Object.keys(ser.probes || {}).length ? chartCard('c-lat', 'Latency', 'TCP connect time') : ''}
+      ${chartCard('c-cpu', 'CPU', 'Utilization')}
+      ${chartCard('c-mem', 'Memory', 'Used')}
+      ${chartCard('c-net', 'Network', 'Throughput')}
+      ${chartCard('c-disk', 'Disk', 'Fullest mount')}
+      ${Object.keys(ser.probes || {}).length ? chartCard('c-lat', 'Latency', 'TCP connect') : ''}
     </div>
     <div class="grid-3">
       <section class="card"><div class="card-head"><h2>Services</h2><span class="sub">systemd</span></div>
-        <div class="kv">${unitRows || '<span class="muted">None watched</span>'}</div></section>
+        <div class="kv">${unitRows || '<span class="muted">None configured</span>'}</div></section>
       <section class="card"><div class="card-head"><h2>Disks</h2></div><div class="meters">${diskRows || '<span class="muted">No mounts</span>'}</div>
         ${certRows ? `<div class="card-head mt"><h2>Certificates</h2></div><div class="kv">${certRows}</div>` : ''}</section>
-      <section class="card"><div class="card-head"><h2>Reachability</h2><span class="sub">from this server</span></div>
+      <section class="card"><div class="card-head"><h2>Probes</h2></div>
         <div class="kv">${probeRows || '<span class="muted">No probes configured</span>'}</div></section>
     </div>
     <section class="card"><div class="card-head"><h2>Events</h2></div>${eventsByDay(d.events, false)}</section>
@@ -308,20 +303,18 @@ export function renderHost(main, d, ser, range, { onRange, openAlerts } = {}) {
   }
 }
 
-// ------------------------------------------------------------------------------------------ events page
-const FILTERS = [['all', 'All'], ['alert', 'Alerts'], ['resolved', 'Resolved'], ['notify', 'Notifications'], ['host', 'Servers']];
+const FILTERS = [['all', 'All'], ['alert', 'Alerts'], ['resolved', 'Resolved'], ['notify', 'Notifications'], ['host', 'Hosts']];
 
 export function renderEvents(main, d, filter, { onFilter } = {}) {
   teardown();
   const events = filter === 'all' ? d.events : d.events.filter((e) => e.kind === filter);
   main.innerHTML = `<div class="stack">
-    <div class="host-hero"><div><h1>Events</h1><div class="facts"><span>Alerts, recoveries, notifications and server changes, newest first</span></div></div>
+    <div class="host-hero"><div><h1>Events</h1></div>
       <div class="chips" role="group" aria-label="Filter events">${FILTERS.map(([k, label]) => `<button class="chip" type="button" data-filter="${k}" aria-pressed="${k === filter}">${label}</button>`).join('')}</div></div>
     <section class="card">${eventsByDay(events)}</section></div>`;
   main.querySelectorAll('[data-filter]').forEach((b) => b.addEventListener('click', () => onFilter?.(b.dataset.filter)));
 }
 
-// ------------------------------------------------------------------------------------------ login
 export function renderLogin(main, session, { onSubmit } = {}) {
   teardown();
   const noPw = !session.password_set;

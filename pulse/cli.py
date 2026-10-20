@@ -1,4 +1,4 @@
-"""Command line: run the server, manage hosts and their tokens, set the dashboard password, run the demo."""
+"""Command-line interface."""
 
 from __future__ import annotations
 

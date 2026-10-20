@@ -1,19 +1,16 @@
-"""Alert rules and the engine that turns them into alerts people can trust.
+"""Alert rules and the alert engine.
 
-A *rule* looks at one host and yields Findings: "this is true right now". The *engine* decides what a
-human sees and when they get pinged. Raw conditions are noisy, so the engine adds:
+Each rule inspects one host and yields a Finding for every condition that currently holds. The Engine
+turns findings into alerts:
 
-  show_after    A finding must hold continuously this long before it appears at all.
-  grace         Once raised, an alert only resolves after the condition has been false for `grace_s`
-                (default 3 min). A metric bouncing around a threshold stays ONE alert instead of a
-                stream of raised/resolved pairs. While it is clearing it shows as "recovering".
-  hysteresis    Threshold rules clear at a lower value than they trigger (CPU raises at 90%, clears
-                below 80%), passed in through `ctx.active(key)`.
-  notify_after  How long a finding must last before it is pushed. A warning that lasts that long is
-                escalated to "serious". Each occurrence notifies once, plus one "Resolved" message.
+- show_after:   a finding must hold this long before the alert is shown.
+- grace:        an alert resolves only after its condition has been false for `grace_s` seconds.
+- hysteresis:   threshold rules clear below a lower value than they trigger at (see `ctx.active`).
+- notify_after: how long an alert must last before a notification is sent. Warnings that reach this
+                point are escalated to "serious". Each alert notifies once, plus once on resolve.
 
-Everything is evaluated against an explicit `now`, so the same code drives the live server, the tests
-and the demo's simulated week.
+All evaluation takes an explicit `now`, which keeps the engine deterministic in tests and the demo.
+See docs/alerting.md for details.
 """
 
 from __future__ import annotations
@@ -55,14 +52,13 @@ class Ctx:
         return self.settings.alerts.thresholds
 
     def cached(self, name: str, every: int, fn):
-        """Reuse an expensive, slow-moving result (24 h baselines, 6 h trends) for `every` seconds."""
+        """Cache a slow-changing result (e.g. a 24 h baseline) for `every` seconds."""
         key = (name, self.now // every)
         if key not in self.memo:
             self.memo[key] = fn()
         return self.memo[key]
 
 
-# ------------------------------------------------------------------------------------------------ rules
 def offline(ctx: Ctx, h: dict) -> Iterable[Finding]:
     last = h["last_seen_ts"]
     if last is None:
@@ -77,11 +73,11 @@ def offline(ctx: Ctx, h: dict) -> Iterable[Finding]:
             h["name"],
             "offline",
             "crit",
-            f"{h['name']} stopped reporting",
-            f"No data for {fmt.dur(age)}. Either the server is down or its agent can't reach Pulse.",
+            f"{h['name']} is not reporting",
+            f"No data received for {fmt.dur(age)}. The host may be down, or the agent cannot reach the server.",
             [
-                "Check the provider's console: is the machine running?",
-                f"If it is: `systemctl status pulse-agent` on {h['name']}.",
+                "Check that the host is running.",
+                f"Check the agent: `systemctl status pulse-agent` on {h['name']}.",
             ],
             notify_after=300,
         )
@@ -103,10 +99,10 @@ def cpu(ctx: Ctx, h: dict) -> Iterable[Finding]:
             h["name"],
             "cpu",
             "warn",
-            f"{h['name']} CPU is pinned",
-            f"Averaging {avg:.0f}% over the last 10 minutes"
-            + (f" (load {load:.1f} on {cpus} CPU)." if load is not None else "."),
-            ["See what's busy: `ps aux --sort=-%cpu | head`"],
+            f"High CPU usage on {h['name']}",
+            f"10-minute average {avg:.0f}%"
+            + (f", load {load:.1f} on {cpus} CPUs." if load is not None else "."),
+            ["List the top processes: `ps aux --sort=-%cpu | head`"],
             notify_after=900,
         )
 
@@ -125,9 +121,9 @@ def memory(ctx: Ctx, h: dict) -> Iterable[Finding]:
             h["name"],
             "memory",
             "warn",
-            f"{h['name']} is low on memory",
-            f"{avg:.0f}% of RAM in use over 5 minutes" + (f", swap {swap:.0f}% used." if swap else "."),
-            ["See what's using it: `ps aux --sort=-%mem | head`"],
+            f"High memory usage on {h['name']}",
+            f"5-minute average {avg:.0f}%" + (f", swap {swap:.0f}% used." if swap else "."),
+            ["List the top processes: `ps aux --sort=-%mem | head`"],
             notify_after=900,
         )
 
@@ -146,25 +142,25 @@ def disk(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "disk",
                 "serious" if serious else "warn",
-                f"{d['mount']} on {h['name']} is {pct:.0f}% full",
+                f"Disk {d['mount']} on {h['name']} is {pct:.0f}% full",
                 f"{_gib(d['free'])} free of {_gib(d['used'] + d['free'])}.",
                 [
-                    "Find what grew: `du -xh " + d["mount"] + " --max-depth=2 | sort -h | tail`",
-                    "Old logs are the usual suspect: `journalctl --vacuum-size=500M`",
+                    "Find large directories: `du -xh " + d["mount"] + " --max-depth=2 | sort -h | tail`",
+                    "Trim the journal if needed: `journalctl --vacuum-size=500M`",
                 ],
                 notify_after=0 if serious else None,
             )
 
 
 def disk_trend(ctx: Ctx, h: dict) -> Iterable[Finding]:
-    """Fit a line through 6 h of disk usage: warn *before* the disk fills, not when it already has."""
+    """Linear fit over the last 6 h of disk usage; fires if the disk is projected to fill soon."""
     key = f"{h['name']}:disk-trend"
     tr = ctx.cached(
         f"disk-trend:{h['id']}", 300, lambda: ctx.store.trend(h["id"], "disk_pct", ctx.now - 6 * 3600)
     )
     if tr is None or tr["n"] < 60 or tr["span_s"] < 2 * 3600:
         return
-    slope_h, current = tr["slope_per_s"] * 3600, tr["last"]  # percentage points per hour
+    slope_h, current = tr["slope_per_s"] * 3600, tr["last"]  # percentage points/hour
     if slope_h <= 0.05 or current >= 99.5:
         return
     hours_left = (100 - current) / slope_h
@@ -176,9 +172,9 @@ def disk_trend(ctx: Ctx, h: dict) -> Iterable[Finding]:
             h["name"],
             "disk-trend",
             "serious",
-            f"{h['name']} disk full in ~{fmt.dur(hours_left * 3600)}",
-            f"Usage is growing {slope_h:.1f} points an hour over the last 6 h and is at {current:.0f}% now.",
-            ["Find the writer: `sudo iotop -oa` or `du -xh / --max-depth=2 | sort -h | tail`"],
+            f"Disk on {h['name']} projected full in {fmt.dur(hours_left * 3600)}",
+            f"Usage grew {slope_h:.1f} percentage points per hour over the last 6 h, now at {current:.0f}%.",
+            ["Find what is writing: `sudo iotop -oa`"],
             show_after=600,
             notify_after=600,
         )
@@ -193,11 +189,11 @@ def units(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "unit",
                 "crit",
-                f"{unit} is {state} on {h['name']}",
-                "A watched service is not running.",
+                f"{unit} {state} on {h['name']}",
+                f'Unit state is "{state}".',
                 [
-                    f"Why it stopped: `journalctl -u {unit} -n 50 --no-pager`",
-                    f"Start it again: `sudo systemctl restart {unit}`",
+                    f"Check the logs: `journalctl -u {unit} -n 50 --no-pager`",
+                    f"Restart it: `sudo systemctl restart {unit}`",
                 ],
                 show_after=60,
                 notify_after=300,
@@ -215,7 +211,7 @@ def certs(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "cert",
                 "warn",
-                f"Can't check the certificate for {c['target']}",
+                f"Certificate check failed for {c['target']}",
                 c["error"],
                 show_after=1800,
             )
@@ -230,9 +226,9 @@ def certs(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "cert",
                 "crit",
-                f"Certificate for {c['target']} has expired",
-                "Browsers now refuse the site.",
-                ["Renew it: `sudo certbot renew` (or your ACME client)."],
+                f"TLS certificate for {c['target']} has expired",
+                "Clients will reject the connection.",
+                ["Renew it, e.g. `sudo certbot renew`."],
                 notify_after=0,
             )
         elif days < th.cert_warn_days:
@@ -243,9 +239,9 @@ def certs(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "cert",
                 "serious" if serious else "warn",
-                f"Certificate for {c['target']} expires in {max(1, round(days))} days",
-                "Automatic renewal should have handled this by now, so it is probably failing.",
-                ["Check renewal: `sudo certbot renew --dry-run`"],
+                f"TLS certificate for {c['target']} expires in {max(1, round(days))} days",
+                "Automatic renewal may be failing.",
+                ["Test renewal: `sudo certbot renew --dry-run`"],
                 notify_after=0 if serious else None,
             )
 
@@ -264,15 +260,15 @@ def probes(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "probe",
                 "serious",
-                f"{h['name']} can't reach {target}",
-                f"Only {st['ok_ratio'] * 100:.0f}% of connection attempts succeeded in the last 5 minutes.",
+                f"{target} unreachable from {h['name']}",
+                f"{st['ok_ratio'] * 100:.0f}% of connection attempts succeeded in the last 5 minutes.",
                 show_after=120,
                 notify_after=600,
             )
             continue
         base = baseline.get(target, {}).get("median_rtt")
         cur = st["median_rtt"]
-        if cur is None or base is None or baseline[target]["buckets"] < 36:  # 6 h of history first
+        if cur is None or base is None or baseline[target]["buckets"] < 36:  # need ~6 h of history
             continue
         key = f"{h['name']}:lag:{target}"
         factor = th.latency_factor * (0.75 if ctx.active(key) else 1)
@@ -283,8 +279,8 @@ def probes(ctx: Ctx, h: dict) -> Iterable[Finding]:
                 h["name"],
                 "latency",
                 "warn",
-                f"{h['name']} → {target} is slow",
-                f"{cur:.0f} ms right now; it is usually about {base:.0f} ms.",
+                f"High latency from {h['name']} to {target}",
+                f"Median {cur:.0f} ms over 5 minutes (24 h median {base:.0f} ms).",
                 show_after=120,
             )
 
@@ -292,7 +288,6 @@ def probes(ctx: Ctx, h: dict) -> Iterable[Finding]:
 RULES = [offline, cpu, memory, disk, disk_trend, units, certs, probes]
 
 
-# ------------------------------------------------------------------------------------------------ engine
 class Engine:
     def __init__(self, store, settings: Settings, dispatcher=None, rules=None, log=print):
         self.store = store
@@ -314,13 +309,13 @@ class Engine:
             for rule in self.rules:
                 try:
                     found = list(rule(ctx, h))
-                except Exception as e:  # one broken rule must not hide every other alert
+                except Exception as e:  # don't let one failing rule hide the others
                     self.log(f"rule {rule.__name__} failed on {h['name']}: {e}")
                     continue
                 for f in found:
                     out[f.key] = f
                 if rule is offline and found:
-                    break  # data from an offline host is stale; don't judge it further
+                    break  # skip the remaining rules; the host's data is stale
         return out
 
     def evaluate(self, now: float) -> list[dict]:
@@ -332,8 +327,7 @@ class Engine:
         prev = self.last_eval_ts
         for key, f in cur.items():
             s = st.get(key)
-            # A finding continues the existing alert if it was true at the previous evaluation (even when
-            # evaluations are further apart than the grace period) or went false less than `grace` ago.
+            # Same alert if it held at the previous evaluation or cleared less than `grace` ago.
             continuing = s is not None and (
                 now - s["last_true_ts"] <= grace or s["last_true_ts"] >= (prev or now)
             )
@@ -371,7 +365,7 @@ class Engine:
                 if not s["notified_ts"] and self.dispatcher is not None:
                     body = f.detail + ("\n\nFix:\n" + "\n".join(f"- {x}" for x in f.fix) if f.fix else "")
                     if age >= 60:
-                        body += f"\n\nOngoing for {fmt.dur(age)}."
+                        body += f"\n\nActive for {fmt.dur(age)}."
                     status = self.dispatcher.send(now, f.title, body, sev, f.host, f.host_id)
                     if status in ("sent", "capped"):
                         s["notified_ts"] = now
@@ -391,13 +385,13 @@ class Engine:
     def _resolve(self, now: int, key: str, s: dict) -> None:
         lasted = fmt.dur(s["last_true_ts"] - s["since_ts"])
         if s.get("logged"):
-            # Timestamped when the condition was last seen, i.e. when it actually cleared.
+            # Use the time the condition was last true as the resolve time.
             self.store.add_event(
                 s["last_true_ts"],
                 "resolved",
                 "good",
                 f"Resolved: {s['title']}",
-                f"Lasted {lasted}.",
+                f"Duration: {lasted}.",
                 s["host_id"],
                 ref=key,
             )
@@ -405,7 +399,7 @@ class Engine:
             self.dispatcher.send(
                 now,
                 f"Resolved: {s['title']}",
-                f"Back to normal after {lasted}.",
+                f"Resolved after {lasted}.",
                 "good",
                 s["host"],
                 s["host_id"],
@@ -428,7 +422,6 @@ class Engine:
         }
 
 
-# ------------------------------------------------------------------------------------------------ helpers
 def _gib(b: float) -> str:
     g = b / 1024**3
     return f"{g:.1f} GB" if g < 100 else f"{g:.0f} GB"

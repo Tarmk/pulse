@@ -1,10 +1,10 @@
-# Real server:   cp pulse.example.toml pulse.toml   (set password_hash), then `docker compose up -d`
-# Try the demo:  docker compose --profile demo up demo   ->  http://localhost:8080
+# Server: copy pulse.example.toml to pulse.toml, set password_hash, then `docker compose up -d`.
+# Demo:   docker compose --profile demo up demo
 services:
   pulse:
     build: .
     restart: unless-stopped
-    ports: ["127.0.0.1:8080:8080"]     # put Caddy/nginx in front for HTTPS
+    ports: ["127.0.0.1:8080:8080"]  # use a reverse proxy for TLS
     environment:
       PULSE_CONFIG: /config/pulse.toml
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}

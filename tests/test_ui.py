@@ -47,7 +47,7 @@ def test_pages_render_cleanly(site, browser, width):
     page.goto(site + "#/")
     page.wait_for_selector(".host-card")
     assert page.locator(".host-card").count() == 6
-    assert "need attention" in page.locator(".verdict-title").inner_text()
+    assert "active alerts" in page.locator(".verdict-title").inner_text()
     assert page.evaluate("document.documentElement.scrollWidth") <= width
 
     page.click(".host-card[href='#/host/db-1']")

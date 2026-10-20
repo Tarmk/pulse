@@ -9,7 +9,7 @@ User=pulse-agent
 Group=pulse-agent
 Restart=always
 RestartSec=5
-# The agent only reads /proc, statvfs and `systemctl is-active`, so lock everything else down.
+# Hardening
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

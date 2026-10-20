@@ -1,5 +1,4 @@
-"""Shapes the JSON the dashboard reads. Kept apart from the HTTP layer so the demo builder can export
-exactly the same documents as static files."""
+"""Builds the JSON documents served to the dashboard (also used for the static demo export)."""
 
 from __future__ import annotations
 
@@ -98,7 +97,7 @@ def overview(store, engine, settings, now: int) -> dict:
             ]
         )
 
-    # Incident timeline for the last 7 days: one row per host, open alerts take their live severity.
+    # Incident timeline for the last 7 days.
     since = now - 7 * 86400
     live = {a["key"]: a["severity"] for a in alerts}
     rows: dict[str, list[dict]] = {h["name"]: [] for h in hosts}

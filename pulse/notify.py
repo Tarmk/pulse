@@ -1,9 +1,7 @@
-"""Where alerts go: Discord, any JSON webhook, or WeChat through ServerChan (Server酱).
+"""Notification channels (Discord, generic webhook, ServerChan) and the dispatcher.
 
-The Dispatcher in front of them owns the "don't be annoying" policy:
-  - quiet hours: non-critical messages wait until the quiet window ends (the engine simply retries);
-  - a daily cap: past it, non-critical messages are dropped and the drop is logged as an event;
-  - criticals and "resolved" messages always go through.
+The dispatcher applies quiet hours and a daily cap to non-critical messages. Critical alerts and
+resolve messages are always sent.
 """
 
 from __future__ import annotations
@@ -58,7 +56,7 @@ class Webhook(Notifier):
 
 
 class ServerChan(Notifier):
-    """WeChat push via https://sct.ftqq.com. Titles are cut at 32 characters by the service."""
+    """WeChat push via ServerChan (https://sct.ftqq.com). The service truncates titles at 32 chars."""
 
     kind = "WeChat"
 
@@ -71,7 +69,7 @@ class ServerChan(Notifier):
 
 
 class Recorder(Notifier):
-    """Keeps messages in memory. Used by tests and by the demo, which never sends anything."""
+    """Stores messages in memory instead of sending them (tests and demo)."""
 
     kind = "Discord"
 
@@ -88,7 +86,7 @@ def build(cfgs: list[dict]) -> list[Notifier]:
     for c in cfgs:
         t, target = c.get("type"), c.get("url") or c.get("key") or ""
         if not target:
-            continue  # e.g. "env:DISCORD_URL" with the variable unset: skip quietly
+            continue  # e.g. "env:VAR" with VAR unset
         if t == "discord":
             out.append(Discord(target))
         elif t == "webhook":
@@ -104,7 +102,7 @@ def in_quiet_hours(spec: str, t: datetime.time) -> bool:
     if not spec:
         return False
     a, b = (datetime.time.fromisoformat(x.strip()) for x in spec.split("-"))
-    return a <= t < b if a <= b else (t >= a or t < b)  # handles windows that cross midnight
+    return a <= t < b if a <= b else (t >= a or t < b)  # window may wrap past midnight
 
 
 class Dispatcher:
@@ -159,7 +157,7 @@ class Dispatcher:
                 try:
                     nt.send(title, body, severity, host)
                     ok.append(nt.kind)
-                except Exception as e:  # a dead webhook must never break the alert loop
+                except Exception as e:
                     failed.append(nt.kind)
                     self.log(f"notify via {nt.kind} failed: {e}")
             if ok:

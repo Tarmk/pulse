@@ -1,5 +1,4 @@
-// Tiny inline icon set (16px grid, stroked with currentColor). Shapes differ per severity on purpose,
-// so status never relies on colour alone.
+// Inline SVG icons (16px grid). Each severity has a distinct shape.
 const svg = (body, fill = false) =>
   `<svg viewBox="0 0 16 16" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 

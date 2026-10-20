@@ -1,4 +1,4 @@
-// Formatting helpers. Every number on screen goes through here so units stay consistent.
+// Formatting helpers.
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

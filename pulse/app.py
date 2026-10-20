@@ -30,7 +30,7 @@ CSP = (
 
 
 class Pulse:
-    """Everything the server holds: store, alert engine, and the background loop."""
+    """Server state: store, alert engine and background loop."""
 
     def __init__(self, settings: Settings, store: Store | None = None, clock=time.time, log=print):
         self.settings = settings
@@ -64,7 +64,7 @@ class Pulse:
                         self.now(), self.settings.raw_retention_h, self.settings.rollup_retention_d
                     )
                     last_retention = time.time()
-            except Exception as e:  # keep the loop alive no matter what
+            except Exception as e:
                 self.log(f"background loop: {e}")
             if self._stop.wait(every):
                 return
@@ -127,12 +127,10 @@ def create_app(
             raise HTTPException(401, "login required")
 
     def same_origin_post(request: Request) -> None:
-        # A custom header can't be sent cross-site without a CORS preflight we never allow, so this
-        # (plus SameSite=Strict on the cookie) shuts the door on CSRF for the few POST endpoints.
+        # CSRF protection: cross-site requests can't set custom headers without a CORS preflight.
         if request.headers.get("x-pulse") != "1":
             raise HTTPException(403, "missing X-Pulse header")
 
-    # ------------------------------------------------------------------------------------ agent side
     @app.post("/api/v1/ingest", tags=["agent"])
     async def ingest(request: Request):
         token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
@@ -156,7 +154,6 @@ def create_app(
         p.store.ingest(host["id"], samples, p.now())
         return {"accepted": len(samples)}
 
-    # ------------------------------------------------------------------------------------ session
     @app.get("/api/v1/health", tags=["meta"])
     def health():
         return {"ok": True, "version": __version__, "hosts": len(p.store.hosts())}
@@ -201,7 +198,6 @@ def create_app(
         response.delete_cookie(auth.COOKIE, path="/")
         return {"ok": True}
 
-    # ------------------------------------------------------------------------------------ dashboard
     @app.get("/api/v1/overview", tags=["dashboard"], dependencies=[Depends(viewer)])
     def overview():
         return p.cached("overview", 5, lambda: views.overview(p.store, p.engine, settings, p.now()))

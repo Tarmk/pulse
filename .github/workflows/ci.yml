@@ -19,7 +19,7 @@ jobs:
       - run: pip install ruff
       - run: ruff check .
       - run: ruff format --check .
-      - name: Check the dashboard's JavaScript parses
+      - name: Check JavaScript syntax
         run: for f in pulse/web/js/*.js; do node --check "$f"; done
 
   test:
@@ -49,18 +49,18 @@ jobs:
       - run: pytest -q tests/test_ui.py
 
   agent:
-    name: agent on a real Linux box
+    name: agent
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Agent collects real metrics with only the standard library
+      - name: Collect one sample
         run: |
           python agent/pulse_agent.py --once > sample.json
           python -c "import json; s = json.load(open('sample.json')); assert s['mem']['total'] > 0 and s['disks'], s"
-      - name: End to end, agent -> server -> API
+      - name: End-to-end test
         run: |
           pip install .
           export PULSE_DB=$RUNNER_TEMP/pulse.db PULSE_PUBLIC=true

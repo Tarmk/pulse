@@ -22,12 +22,12 @@ def test_offline_alert_notifies_and_resolves(store, host, engine, recorder):
         engine.evaluate(t)
     assert [a["rule"] for a in engine.items] == ["offline"]
     assert engine.items[0]["severity"] == "crit"
-    assert [m["title"] for m in recorder.sent] == ["web-1 stopped reporting"]
+    assert [m["title"] for m in recorder.sent] == ["web-1 is not reporting"]
     # it comes back; after the grace period the alert resolves and a "Resolved" message goes out
     run(engine, store, host["id"], T0 + 1800, T0 + 2400)
     assert engine.items == []
-    assert recorder.sent[-1]["title"] == "Resolved: web-1 stopped reporting"
-    assert ("resolved", "Resolved: web-1 stopped reporting") in kinds(store)
+    assert recorder.sent[-1]["title"] == "Resolved: web-1 is not reporting"
+    assert ("resolved", "Resolved: web-1 is not reporting") in kinds(store)
 
 
 def test_flapping_cpu_is_one_alert_not_a_stream(store, host, engine):
@@ -73,7 +73,7 @@ def test_warning_escalates_and_notifies_after_its_delay(store, host, engine, rec
 def test_disk_trend_warns_before_the_disk_is_full(store, host, engine):
     run(engine, store, host["id"], T0, T0 + 4 * 3600, disk_pct=lambda t: 60 + (t - T0) / 3600 * 3)
     titles = [a["title"] for a in engine.items]
-    assert any("disk full in" in t for t in titles), titles
+    assert any("projected full in" in t for t in titles), titles
     assert all("% full" not in t for t in titles)  # still at 72%: no usage alert yet, only the forecast
 
 
@@ -86,7 +86,7 @@ def test_quiet_hours_delay_non_critical_messages(store, host, settings):
     assert eng.items[0]["severity"] == "serious" and rec.sent == []
     morning = night + 6 * 3600  # 08:00
     run(eng, store, host["id"], night + 1800, morning + 120, cpu=97)
-    assert [m["title"] for m in rec.sent] == ["web-1 CPU is pinned"]
+    assert [m["title"] for m in rec.sent] == ["High CPU usage on web-1"]
 
 
 def test_daily_cap_drops_extra_warnings_but_never_criticals(store, settings):

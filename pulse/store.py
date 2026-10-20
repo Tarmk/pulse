@@ -1,14 +1,12 @@
 """SQLite storage.
 
-Two resolutions are written on every ingest:
-  samples  per-minute buckets, kept `raw_retention_h` (default 48 h)  -> 1 h and 24 h charts
-  rollup   10-minute buckets,  kept `rollup_retention_d` (35 days)    -> 7 d and 30 d charts
-Each bucket keeps a running average plus a count `n`, so several agent samples landing in one bucket
-(15 s interval -> 4 per minute) average correctly, and a late batch from a reconnecting agent simply
-merges into the buckets it belongs to.
+Every sample is written at two resolutions:
 
-One connection, WAL mode, guarded by a lock. That comfortably handles dozens of hosts; this is a tool
-for a handful of servers, not a TSDB.
+- samples: 1-minute buckets, kept for `raw_retention_h` (default 48 h)
+- rollup: 10-minute buckets, kept for `rollup_retention_d` (default 35 days)
+
+Buckets store a running average and a sample count `n`, so multiple samples per bucket and late
+batches are merged correctly. A single connection in WAL mode is shared behind a lock.
 """
 
 from __future__ import annotations
@@ -94,7 +92,7 @@ def _upsert_sql(table: str) -> str:
 
 
 def _probe_upsert_sql(table: str) -> str:
-    # rtt averages only over successful probes, so one timeout doesn't drag the latency line to zero.
+    # Average RTT over successful probes only.
     return (
         f"INSERT INTO {table} (host_id, target, ts, n, ok_n, rtt) VALUES (?, ?, ?, 1, ?, ?) "
         "ON CONFLICT (host_id, target, ts) DO UPDATE SET "
@@ -122,7 +120,6 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
-    # ---------------------------------------------------------------------------------------- kv
     def get(self, key: str, default=None):
         row = self.db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
@@ -135,7 +132,6 @@ class Store:
                 (key, json.dumps(value)),
             )
 
-    # ---------------------------------------------------------------------------------------- hosts
     def add_host(self, name: str, now: float | None = None) -> str:
         token = new_token()
         with self.lock:
@@ -187,9 +183,8 @@ class Store:
             "latest": json.loads(r["latest"]) if r["latest"] else None,
         }
 
-    # ---------------------------------------------------------------------------------------- ingest
     def ingest(self, host_id: int, samples: Iterable[Sample], now: float | None = None) -> list[dict]:
-        """Store samples for one host. Returns events worth logging (first contact, reboot)."""
+        """Store samples for one host. Returns any events generated (first report, reboot)."""
         now = int(now or time.time())
         hid = host_id
         events: list[dict] = []
@@ -200,7 +195,7 @@ class Store:
             self.db.execute("BEGIN")
             try:
                 for s in samples:
-                    # Never trust the agent clock blindly: clamp samples from the future to now.
+                    # Clamp timestamps from the future (agent clock skew).
                     ts = min(s.ts, now)
                     swap_pct = 100.0 * s.mem.swap_used / s.mem.swap_total if s.mem.swap_total else 0.0
                     vals = (
@@ -261,7 +256,6 @@ class Store:
                 raise
         return events
 
-    # ---------------------------------------------------------------------------------------- queries
     def series(self, host_id: int, start: int, end: int, step: int) -> dict:
         """Metrics on a regular grid from start to end; missing buckets are None (drawn as gaps)."""
         table = "samples" if step < ROLLUP_STEP or start > end - 3600 * 47 else "rollup"
@@ -312,8 +306,10 @@ class Store:
         return r[0], r[1]
 
     def trend(self, host_id: int, metric: str, since: int) -> dict | None:
-        """Least-squares line through a metric's minute buckets since `since`, computed inside SQLite.
-        Returns {"n", "span_s", "slope_per_s", "last"} or None without data."""
+        """Least-squares fit of a metric since `since`, computed in SQL.
+
+        Returns {"n", "span_s", "slope_per_s", "last"}, or None if there is no data.
+        """
         assert metric in METRICS
         r = self.db.execute(
             f"SELECT COUNT(*) AS n, MIN(ts) AS t0, MAX(ts) AS t1, SUM(ts - ?) AS sx, SUM({metric}) AS sy, "
@@ -332,8 +328,7 @@ class Store:
         return {"n": n, "span_s": r["t1"] - r["t0"], "slope_per_s": slope, "last": last}
 
     def probe_stats(self, host_id: int, since: int, coarse: bool = False) -> dict[str, dict]:
-        """Per target: success ratio and median RTT since `since`. `coarse` reads the 10-minute rollup,
-        which is plenty for a 24 h "what's normal" baseline and ten times cheaper."""
+        """Per target: success ratio and median RTT since `since`. `coarse` reads the rollup table."""
         table = "probe_rollup" if coarse else "probe_samples"
         out: dict[str, dict] = {}
         for target, n, ok_n, rtt in self.db.execute(
@@ -356,7 +351,6 @@ class Store:
             for t, d in out.items()
         }
 
-    # ---------------------------------------------------------------------------------------- events
     def add_event(
         self,
         ts: float,
@@ -367,7 +361,7 @@ class Store:
         host_id: int | None = None,
         ref: str | None = None,
     ) -> None:
-        """`ref` ties an alert's "raised" and "resolved" events together (it is the alert key)."""
+        """`ref` is the alert key; it links an alert's raised and resolved events."""
         with self.lock:
             self.db.execute(
                 "INSERT INTO events (ts, host_id, kind, severity, title, detail, ref) "
@@ -419,7 +413,6 @@ class Store:
                     out.append(inc)
         return sorted(out + list(open_.values()), key=lambda i: i["start_ts"])
 
-    # ---------------------------------------------------------------------------------------- alert state
     def load_alerts(self) -> dict[str, dict]:
         return {r[0]: json.loads(r[1]) for r in self.db.execute("SELECT key, data FROM alerts")}
 
@@ -432,7 +425,6 @@ class Store:
             )
             self.db.execute("COMMIT")
 
-    # ---------------------------------------------------------------------------------------- housekeeping
     def retention(self, now: float, raw_h: int = 48, rollup_d: int = 35, events_d: int = 90) -> None:
         now = int(now)
         with self.lock:

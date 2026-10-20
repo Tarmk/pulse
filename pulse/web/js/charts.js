@@ -1,11 +1,8 @@
-// Hand-rolled SVG charts: line/area with crosshair tooltip, sparklines and meters. No libraries.
-// Specs: 2px lines, hairline grid, one y-axis, gaps where data is missing, ~10% area wash for a single
-// series, end dot with a surface-coloured ring, legend whenever there are two or more series.
+// SVG line charts, sparklines and meters.
 import { clock, esc } from './fmt.js';
 
 const NS = 'http://www.w3.org/2000/svg';
-// Colours are referenced by slot (k = 1..8) through classes and CSSOM, never inline style attributes,
-// so the page works under a strict Content-Security-Policy.
+// Series colours are set via classes/CSSOM (k = 1..8) since the CSP disallows inline styles.
 export const slot = (i) => (i % 8) + 1;
 const cssColor = (k) => `var(--s${k})`;
 
@@ -32,7 +29,7 @@ function timeTicks(t0, t1) {
   const span = t1 - t0;
   const steps = [900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
   const step = steps.find((s) => span / s <= 6) || 172800;
-  const off = new Date(t0 * 1000).getTimezoneOffset() * 60;   // align ticks to local midnight/hours
+  const off = new Date(t0 * 1000).getTimezoneOffset() * 60; // align to local time
   const first = Math.ceil((t0 - off) / step) * step + off;
   const out = [];
   for (let t = first; t <= t1; t += step) out.push(t);
@@ -145,7 +142,7 @@ export function lineChart(opts) {
       }
     });
 
-    // Hover layer: crosshair + one dot per series + tooltip with every value at that moment.
+    // Hover: crosshair, markers and tooltip.
     const cross = el('line', { class: 'cross', y1: m.t, y2: m.t + ih, visibility: 'hidden' }, svg);
     const dots = series.map((s) => {
       const c = el('circle', { class: 'hover-dot', r: 4.5, visibility: 'hidden' }, svg);

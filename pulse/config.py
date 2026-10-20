@@ -1,7 +1,6 @@
-"""Server settings: a TOML file plus PULSE_* environment overrides.
+"""Server configuration: a TOML file plus PULSE_* environment variables.
 
-Secrets never have to live in the file: any string value written as "env:NAME" is read from that
-environment variable instead (handy for webhook URLs in docker-compose or systemd).
+String values of the form "env:NAME" are read from the environment variable NAME.
 """
 
 from __future__ import annotations
@@ -25,15 +24,15 @@ class Thresholds:
     cert_warn_days: int = 14
     cert_crit_days: int = 5
     latency_floor_ms: float = 150.0
-    latency_factor: float = 3.0  # "laggy" = above max(floor, factor x the 24 h median)
+    latency_factor: float = 3.0  # alert above max(floor, factor * 24 h median)
     offline_after_s: int = 90
 
 
 @dataclass
 class AlertSettings:
-    grace_s: int = 180  # a condition must stay false this long before it counts as resolved
-    daily_cap: int = 20  # notifications per day (resolutions and criticals are never capped)
-    quiet_hours: str = ""  # e.g. "01:00-08:00": non-critical notifications wait until it ends
+    grace_s: int = 180  # how long a condition must be clear before the alert resolves
+    daily_cap: int = 20  # max non-critical notifications per day
+    quiet_hours: str = ""  # e.g. "01:00-08:00"; non-critical notifications are delayed
     thresholds: Thresholds = field(default_factory=Thresholds)
 
 
@@ -44,9 +43,9 @@ class Settings:
     port: int = 8080
     timezone: str = "UTC"
     title: str = "Pulse"
-    public: bool = False  # true = dashboard readable without logging in (ingest still needs tokens)
-    password_hash: str = ""  # from `pulse password`; empty + public=false means the UI asks you to set one
-    secret: str = ""  # cookie signing key; generated and stored in the DB if empty
+    public: bool = False  # allow read-only dashboard access without login
+    password_hash: str = ""  # output of `pulse password`
+    secret: str = ""  # cookie signing key; generated if empty
     raw_retention_h: int = 48  # per-minute rows
     rollup_retention_d: int = 35  # 10-minute rows
     alerts: AlertSettings = field(default_factory=AlertSettings)

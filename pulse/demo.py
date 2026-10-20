@@ -1,17 +1,14 @@
-"""A simulated fleet, used for `pulse demo` and for the static live demo on GitHub Pages.
+"""Simulated hosts for `pulse demo` and the static demo site.
 
-The simulator produces the exact payloads a real agent would send, and they go through the real
-ingest path, storage and alert engine minute by minute. So every alert, notification and "resolved"
-in the demo is the engine's own output, not hand-written fixtures.
+The simulator generates agent payloads and replays them through the normal ingest path and alert
+engine, one minute at a time. Scripted incidents, relative to `anchor`:
 
-The week ends at `anchor` (the moment the demo starts) and contains a few scripted incidents:
-  api-1     api.service crashes 6 h ago and is down for 12 minutes
-  api-2     goes dark for 38 minutes 30 h ago, then comes back rebooted
-  edge-1    a traffic surge 12 h ago holds CPU near 90% for 35 minutes (hysteresis keeps it ONE alert)
-  db-1      a runaway log has been filling the disk since 15 h ago (trend alert fires hours early)
-  worker-1  CPU pinned for the last 25 minutes
-  mc-1      a Minecraft server: evening player peaks, and a 25-minute latency spike ~3 h ago
-  edge-1    one TLS certificate is 9 days from expiry
+- api-1: api.service fails 6 h ago for 12 minutes
+- api-2: stops reporting 30 h ago for 38 minutes, then comes back after a reboot
+- edge-1: CPU around 90% for 35 minutes 12 h ago; one certificate expires in 9 days
+- db-1: disk usage growing since 15 h ago
+- worker-1: CPU above 95% for the last 25 minutes
+- mc-1: game server with evening load peaks and a latency spike about 3 h ago
 """
 
 from __future__ import annotations
@@ -106,10 +103,10 @@ HOSTS = {
     },
 }
 
-API2_GAP = (30 * H, 30 * H - 38 * 60)  # age window when api-2 is dark
+API2_GAP = (30 * H, 30 * H - 38 * 60)  # (start, end) as age in seconds
 API1_CRASH = (6 * H, 6 * H - 12 * 60)
 EDGE_SURGE = (12 * H, 12 * H - 35 * 60)
-WORKER_PIN = (25 * 60, -20 * 60)  # keeps going 20 min into a live demo, then clears
+WORKER_PIN = (25 * 60, -20 * 60)  # continues 20 min past the anchor in live mode
 MC_LAG = (2 * H + 50 * 60, 2 * H + 25 * 60)
 DB_RAMP_START = 15 * H
 
@@ -125,7 +122,7 @@ class Sim:
         self.ar: dict[tuple[str, str], float] = {}
 
     def _noise(self, host: str, key: str, sigma: float, phi: float = 0.85) -> float:
-        """AR(1) noise: wiggles like a real metric instead of white static."""
+        """AR(1) noise, so metrics drift instead of jumping."""
         v = phi * self.ar.get((host, key), 0.0) + self.rng.gauss(0, sigma)
         self.ar[(host, key)] = v
         return v
@@ -176,7 +173,7 @@ class Sim:
             mem, disk_pct = 72 + 10 * players + n(name, "mem", 0.7), 63 + 0.8 * (1 - age / (7 * D))
             rx, tx = (4 + 45 * players) * 1e6, (9 + 130 * players) * 1e6
 
-        jitter = 1 + n(name, "netj", 0.06, 0.8)  # traffic is never a perfectly smooth curve
+        jitter = 1 + n(name, "netj", 0.06, 0.8)
         rx, tx = rx * jitter, tx * (1 + n(name, "netk", 0.06, 0.8))
         boot = self.anchor - spec["uptime_d"] * D
         if name == "api-2" and age <= API2_GAP[1]:
@@ -230,14 +227,14 @@ class Sim:
 
 
 def demo_settings() -> Settings:
-    s = Settings(db=":memory:", title="Pulse demo", public=True, timezone="UTC")
+    s = Settings(db=":memory:", title="Pulse", public=True, timezone="UTC")
     return s
 
 
 def build(
     anchor: float | None = None, days: int = 7, log=print
 ) -> tuple[Store, Engine, Settings, Sim, Recorder]:
-    """Replay `days` of simulated history through ingest + alert engine. Returns the live objects."""
+    """Replay `days` of simulated history through ingest and the alert engine."""
     anchor = int(anchor or time.time())
     anchor -= anchor % 60
     settings = demo_settings()
@@ -258,7 +255,7 @@ def build(
             p = sim.payload(name, t)
             if p is not None:
                 store.ingest(ids[name], [Sample.model_validate(p)], now=t)
-        # Every minute for the last two days (where the incidents are), every 5 before that.
+        # Evaluate every minute for the last two days, every 5 minutes before that.
         if anchor - t <= 2 * D or (t - start) % 300 == 0:
             engine.evaluate(t)
     log(
@@ -269,7 +266,7 @@ def build(
 
 
 def run_live(store: Store, engine: Engine, sim: Sim, stop: threading.Event, every: int = 15) -> None:
-    """Keep the simulated fleet reporting in real time (for `pulse demo`)."""
+    """Keep feeding simulated samples in real time (used by `pulse demo`)."""
     ids = {h["name"]: h["id"] for h in store.hosts()}
     while not stop.wait(every):
         t = time.time()
@@ -280,7 +277,7 @@ def run_live(store: Store, engine: Engine, sim: Sim, stop: threading.Event, ever
 
 
 def export_static(out: Path, web: Path, anchor: float | None = None, days: int = 7, log=print) -> None:
-    """Write a static copy of the dashboard plus JSON snapshots of every API response it needs."""
+    """Write the dashboard and JSON snapshots of the API responses it reads to `out`."""
     store, engine, settings, _sim, _rec = build(anchor, days=days, log=log)
     now = int(anchor or time.time())
     now -= now % 60
