@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check .
+      - run: ruff format --check .
+      - name: Check the dashboard's JavaScript parses
+        run: for f in pulse/web/js/*.js; do node --check "$f"; done
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q --ignore=tests/test_ui.py
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]" playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: pytest -q tests/test_ui.py
+
+  agent:
+    name: agent on a real Linux box
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Agent collects real metrics with only the standard library
+        run: |
+          python agent/pulse_agent.py --once > sample.json
+          python -c "import json; s = json.load(open('sample.json')); assert s['mem']['total'] > 0 and s['disks'], s"
+      - name: End to end, agent -> server -> API
+        run: |
+          pip install .
+          export PULSE_DB=$RUNNER_TEMP/pulse.db PULSE_PUBLIC=true
+          TOKEN=$(pulse host add ci-runner | grep -o 'pls_[A-Za-z0-9_-]*')
+          pulse serve --port 8080 & sleep 3
+          printf 'server = "http://127.0.0.1:8080"\ninterval = 5\nunits = ["ssh.service"]\n' > agent.toml
+          PULSE_TOKEN=$TOKEN timeout 20 python agent/pulse_agent.py -c agent.toml || true
+          curl -fsS http://127.0.0.1:8080/api/v1/hosts/ci-runner | python -c "import json,sys; d = json.load(sys.stdin); assert d['host']['online'], d; print(d['host'])"
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t pulse .
+      - run: |
+          docker run -d --name pulse -e PULSE_PUBLIC=true -p 8080:8080 pulse
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:8080/api/v1/health && exit 0; sleep 1; done
+          docker logs pulse; exit 1
