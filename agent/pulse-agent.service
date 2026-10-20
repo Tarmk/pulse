@@ -1,0 +1,23 @@
+[Unit]
+Description=Pulse monitoring agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/pulse-agent --config /etc/pulse/agent.toml
+User=pulse-agent
+Group=pulse-agent
+Restart=always
+RestartSec=5
+# The agent only reads /proc, statvfs and `systemctl is-active`, so lock everything else down.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

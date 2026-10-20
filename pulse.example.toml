@@ -1,0 +1,37 @@
+# Pulse server config. Every [server] key can also be set with an env var: PULSE_DB, PULSE_PORT, ...
+# Any string written as "env:NAME" is read from that environment variable, so secrets stay out of this file.
+
+[server]
+db = "/var/lib/pulse/pulse.db"
+host = "127.0.0.1"          # keep it on localhost and put a TLS reverse proxy in front
+port = 8080
+title = "My servers"
+timezone = "Asia/Shanghai"  # used for quiet hours and the daily notification cap
+public = false              # true = anyone with the URL can view (agents still need tokens)
+password_hash = ""          # paste the output of `pulse password`
+
+[alerts]
+grace_s = 180               # how long a condition must stay clear before an alert resolves
+daily_cap = 20              # max non-critical notifications per day
+quiet_hours = "01:00-08:00" # non-critical notifications wait until this window ends
+
+[alerts.thresholds]
+cpu_pct = 90                # 10-minute average; clears below cpu_clear_pct
+cpu_clear_pct = 80
+mem_pct = 92
+disk_warn_pct = 85
+disk_crit_pct = 95
+disk_full_hours = 24        # forecast alert: "disk full in ~N h"
+cert_warn_days = 14
+
+[[notify]]
+type = "discord"
+url = "env:DISCORD_WEBHOOK_URL"
+
+# [[notify]]
+# type = "webhook"           # POSTs {"title", "body", "severity", "host"} as JSON
+# url = "https://example.com/hooks/pulse"
+
+# [[notify]]
+# type = "serverchan"        # WeChat push through Server酱 (sct.ftqq.com)
+# key = "env:SERVERCHAN_KEY"

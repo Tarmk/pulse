@@ -1,0 +1,11 @@
+# /etc/pulse/agent.toml
+server = "https://pulse.example.com"
+name = "web-1"
+token_file = "/etc/pulse/agent.token"   # from `pulse host add web-1` on the server (or set PULSE_TOKEN)
+interval = 15                           # seconds between samples
+buffer = 240                            # samples kept while the server is unreachable (1 h at 15 s)
+
+mounts = ["/"]                          # disks to watch
+units = ["nginx.service"]               # systemd units that must stay active
+certs = ["example.com"]                 # TLS certificates to check (host or host:port), every 6 h
+probes = ["1.1.1.1:443"]                # TCP connect latency targets (host:port)

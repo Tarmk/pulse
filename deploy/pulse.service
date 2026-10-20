@@ -1,0 +1,20 @@
+# Pulse server under systemd (alternative to Docker).
+#   pip install /opt/pulse   (or: pip install git+https://github.com/Tarmk/pulse)
+[Unit]
+Description=Pulse monitoring server
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/pulse --config /etc/pulse/pulse.toml serve
+EnvironmentFile=-/etc/pulse/pulse.env
+User=pulse
+StateDirectory=pulse
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/pulse
+
+[Install]
+WantedBy=multi-user.target
