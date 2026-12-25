@@ -24,6 +24,8 @@ The dispatcher (`pulse/notify.py`) applies two limits to non-critical notificati
 
 Critical alerts and resolve messages are always sent.
 
+If a channel fails, it is tried again after 5 seconds, 30 seconds and 2 minutes. A channel that still fails is recorded in the event log.
+
 ## Disk forecast
 
 The `disk-trend` rule fits a least-squares line to the last six hours of disk usage for each host. The fit is computed in a single SQL query from `COUNT`, `SUM(x)`, `SUM(y)`, `SUM(xy)` and `SUM(x²)`. If the projected time to 100% is under `disk_full_hours` (default 24), the rule fires. It needs at least two hours of data and ignores flat or shrinking usage.

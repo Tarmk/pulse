@@ -174,9 +174,10 @@ def create_app(
         if wait > 0:
             raise HTTPException(429, f"too many attempts, try again in {int(wait) + 1}s")
         try:
-            password = (await request.json()).get("password", "")
+            data = await request.json()
         except ValueError:
-            password = ""
+            data = None
+        password = data.get("password", "") if isinstance(data, dict) else ""
         if not settings.password_hash or not auth.verify_password(str(password), settings.password_hash):
             p.throttle.fail(ip)
             raise HTTPException(401, "wrong password")

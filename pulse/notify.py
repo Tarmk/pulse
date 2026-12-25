@@ -9,10 +9,12 @@ from __future__ import annotations
 import datetime
 import json
 import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
+RETRY_DELAYS = (5, 30, 120)  # seconds to wait before each new attempt
 SEV_COLOR = {"info": 0x2A78D6, "warn": 0xFAB219, "serious": 0xEC835A, "crit": 0xD03B3B, "good": 0x0CA30C}
 
 
@@ -113,12 +115,14 @@ class Dispatcher:
         settings,
         sync: bool = False,
         log: Callable[[str], None] = print,
+        retry_delays: tuple[float, ...] = RETRY_DELAYS,
     ):
         self.notifiers = notifiers
         self.store = store
         self.settings = settings
         self.sync = sync
         self.log = log
+        self.retry_delays = retry_delays
 
     @property
     def enabled(self) -> bool:
@@ -152,16 +156,26 @@ class Dispatcher:
         self.store.put("notify_count", {day: n + 1})
 
         def go():
-            ok, failed = [], []
-            for nt in self.notifiers:
-                try:
-                    nt.send(title, body, severity, host)
-                    ok.append(nt.kind)
-                except Exception as e:
-                    failed.append(nt.kind)
-                    self.log(f"notify via {nt.kind} failed: {e}")
-            if ok:
-                self.store.add_event(now, "notify", "info", f"Sent to {', '.join(ok)}: {title}", "", host_id)
+            pending = list(self.notifiers)
+            for delay in (0, *self.retry_delays):
+                if delay:
+                    time.sleep(delay)
+                ok, retry = [], []
+                for nt in pending:
+                    try:
+                        nt.send(title, body, severity, host)
+                        ok.append(nt.kind)
+                    except Exception as e:
+                        retry.append(nt)
+                        self.log(f"notify via {nt.kind} failed: {e}")
+                if ok:
+                    self.store.add_event(
+                        now, "notify", "info", f"Sent to {', '.join(ok)}: {title}", "", host_id
+                    )
+                pending = retry  # only the channels that failed are tried again
+                if not pending:
+                    break
+            failed = [nt.kind for nt in pending]
             if failed:
                 self.store.add_event(
                     now, "notify", "warn", f"Couldn't reach {', '.join(failed)}", title, host_id
