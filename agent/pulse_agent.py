@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import calendar
 import collections
 import json
 import os
@@ -33,6 +34,7 @@ from dataclasses import dataclass, field
 
 __version__ = "0.1.0"
 PAYLOAD_VERSION = 1
+X509_V_ERR_CERT_HAS_EXPIRED = 10
 
 # Virtual interfaces are skipped to avoid counting container traffic twice.
 VIRTUAL_IFACE_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "tun", "wg")
@@ -178,6 +180,48 @@ def split_target(target: str, default_port: int) -> tuple[str, int]:
     return target.strip("[]"), default_port
 
 
+def _der_items(der: bytes) -> list[tuple[int, bytes]]:
+    """Split DER content into its top-level (tag, value) pairs."""
+    out, i = [], 0
+    while i < len(der):
+        tag, length = der[i], der[i + 1]
+        i += 2
+        if length & 0x80:  # long form: the low bits give the number of length bytes
+            size = length & 0x7F
+            length = int.from_bytes(der[i : i + size], "big")
+            i += size
+        out.append((tag, der[i : i + length]))
+        i += length
+    return out
+
+
+def der_not_after(der: bytes) -> int:
+    """Read the notAfter time from a DER certificate.
+
+    The ssl module only decodes certificates it has verified, so an expired one has to be read here.
+    """
+    tbs = _der_items(_der_items(_der_items(der)[0][1])[0][1])
+    if tbs[0][0] == 0xA0:  # optional version field
+        tbs = tbs[1:]
+    # serial, signature algorithm, issuer, validity
+    tag, value = _der_items(tbs[3][1])[1]
+    text = value.decode("ascii")
+    if tag == 0x17:  # UTCTime has a two-digit year; 50 and above means 19xx (RFC 5280)
+        text = ("19" if int(text[:2]) >= 50 else "20") + text
+    return calendar.timegm(time.strptime(text, "%Y%m%d%H%M%SZ"))
+
+
+def _unverified_expiry(host: str, port: int, timeout: float) -> int:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    with (
+        socket.create_connection((host, port), timeout=timeout) as sock,
+        ctx.wrap_socket(sock, server_hostname=host) as tls,
+    ):
+        return der_not_after(tls.getpeercert(binary_form=True))
+
+
 def cert_expiry(target: str, timeout: float = 8.0) -> dict:
     host, port = split_target(target, 443)
     out: dict = {"target": target, "expires_ts": None, "error": None}
@@ -189,6 +233,16 @@ def cert_expiry(target: str, timeout: float = 8.0) -> dict:
         ):
             cert = tls.getpeercert()
         out["expires_ts"] = int(ssl.cert_time_to_seconds(cert["notAfter"]))
+    except ssl.SSLCertVerificationError as e:
+        out["error"] = f"{type(e).__name__}: {e}"
+        if e.verify_code == X509_V_ERR_CERT_HAS_EXPIRED:
+            # Report the date, so the server raises "expired" instead of "check failed".
+            try:
+                expires = _unverified_expiry(host, port, timeout)
+            except (OSError, ValueError, IndexError):
+                return out
+            if expires < time.time():  # otherwise an intermediate expired, not this certificate
+                out.update(expires_ts=expires, error=None)
     except (OSError, ssl.SSLError, KeyError, ValueError) as e:
         out["error"] = type(e).__name__ + (f": {e}" if str(e) else "")
     return out
@@ -355,7 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         time.sleep(max(0.0, min(1.0, next_at - time.monotonic())))
         if time.monotonic() < next_at:
             continue
-        next_at += cfg.interval
+        # If collecting took longer than the interval (slow probes), skip ahead instead of catching up.
+        next_at = max(next_at + cfg.interval, time.monotonic())
         try:
             shipper.add(collector.sample())
         except Exception as e:

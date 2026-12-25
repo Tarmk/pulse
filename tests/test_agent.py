@@ -1,4 +1,9 @@
 import json
+import socket
+import ssl
+import subprocess
+import threading
+import time
 import urllib.error
 from pathlib import Path
 
@@ -100,3 +105,61 @@ def test_config_env_overrides(tmp_path, monkeypatch):
     assert cfg.token == "pls_from_file" and cfg.server == "http://a" and cfg.interval == 5
     monkeypatch.setenv("PULSE_TOKEN", "pls_env")
     assert agent.Config.load(str(p)).token == "pls_env"
+
+
+def make_cert(tmp_path, days):
+    """Write a self-signed certificate for localhost; one with `days=0` expires at once."""
+    key, csr, crt, ext = (tmp_path / n for n in ("key.pem", "csr.pem", "crt.pem", "ext.cnf"))
+    ext.write_text("subjectAltName=DNS:localhost\n")
+
+    def openssl(*args):
+        subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
+
+    openssl(
+        "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", key, "-out", csr
+    )
+    openssl("x509", "-req", "-in", csr, "-signkey", key, "-days", days, "-extfile", ext, "-out", crt)
+    return crt, key
+
+
+def check_cert(crt, key, monkeypatch, trusted):
+    """Run cert_expiry against a local TLS server that presents `crt`."""
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(crt, key)
+    if trusted:
+        real = ssl.create_default_context
+        monkeypatch.setattr(agent.ssl, "create_default_context", lambda: real(cafile=crt))
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+
+        def serve():
+            for _ in range(2):
+                try:
+                    conn, _addr = listener.accept()
+                    with server.wrap_socket(conn, server_side=True) as tls:
+                        tls.recv(1)
+                except OSError:  # the client refused the certificate, or never came back
+                    pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        return agent.cert_expiry(f"localhost:{listener.getsockname()[1]}", timeout=5)
+
+
+def test_expired_certificate_reports_its_date(tmp_path, monkeypatch):
+    crt, key = make_cert(tmp_path, days=0)
+    time.sleep(1.1)
+    out = check_cert(crt, key, monkeypatch, trusted=True)
+    assert out["error"] is None
+    assert abs(out["expires_ts"] - time.time()) < 60
+
+
+def test_valid_certificate_dates_agree(tmp_path, monkeypatch):
+    crt, key = make_cert(tmp_path, days=30)
+    out = check_cert(crt, key, monkeypatch, trusted=True)
+    assert out["expires_ts"] == agent.der_not_after(ssl.PEM_cert_to_DER_cert(crt.read_text()))
+
+
+def test_untrusted_certificate_is_an_error(tmp_path, monkeypatch):
+    crt, key = make_cert(tmp_path, days=30)
+    out = check_cert(crt, key, monkeypatch, trusted=False)
+    assert out["expires_ts"] is None and "SSLCertVerificationError" in out["error"]

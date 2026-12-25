@@ -100,3 +100,8 @@ def test_security_headers_and_static_page(client):
     csp = r.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "unsafe-inline" not in csp
     assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_login_rejects_a_body_that_is_not_an_object(client):
+    r = client.post("/api/v1/login", content="[]", headers={"X-Pulse": "1"})
+    assert r.status_code == 401

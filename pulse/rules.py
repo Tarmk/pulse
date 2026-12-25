@@ -323,6 +323,10 @@ class Engine:
         grace = self.settings.alerts.grace_s
         cur = self.findings(now)
         st = self.state
+        # Forget alerts of hosts that were removed, rather than reporting them as resolved.
+        known = {h["id"] for h in self.store.hosts()}
+        for key in [k for k, s in st.items() if s["host_id"] not in known]:
+            del st[key]
 
         prev = self.last_eval_ts
         for key, f in cur.items():

@@ -117,3 +117,12 @@ def test_a_broken_rule_does_not_hide_other_alerts(store, host, settings):
     feed(store, host["id"], T0, T0 + 60)
     eng.evaluate(T0 + 3600)
     assert [a["rule"] for a in eng.items] == ["offline"]
+
+
+def test_removed_host_is_forgotten_not_resolved(store, host, engine, recorder):
+    feed(store, host["id"], T0, T0 + 120, disk_pct=97)
+    engine.evaluate(T0 + 120)
+    assert len(recorder.sent) == 1
+    store.remove_host("web-1")
+    assert engine.evaluate(T0 + 600) == []
+    assert len(recorder.sent) == 1 and store.events() == []
